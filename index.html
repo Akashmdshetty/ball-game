@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Marble Mayhem - 3D Random Marble Race Simulator</title>
+  <link rel="stylesheet" href="./src/style.css" />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+</head>
+<body>
+  <div id="game-container">
+    <canvas id="webgl-canvas"></canvas>
+
+    <!-- Top Floating Status Bar (Always subtle) -->
+    <header id="top-bar" class="hud-panel glass hidden">
+      <div class="top-bar-left">
+        <span class="logo-mini">MARBLE<span class="accent-text">MAYHEM</span></span>
+        <span class="badge" id="hud-mode-badge">CLASSIC</span>
+        <span class="seed-badge" id="hud-seed-display" title="Click to copy seed">SEED: #123456</span>
+      </div>
+      <div class="top-bar-center">
+        <div class="timer-display" id="hud-timer">00:00.00</div>
+      </div>
+      <div class="top-bar-right">
+        <div class="status-counter">
+          <span class="counter-label">MARBLES</span>
+          <span class="counter-val" id="hud-marbles-count">100</span>
+        </div>
+        <div class="status-counter">
+          <span class="counter-label">FINISHED</span>
+          <span class="counter-val highlight" id="hud-finished-count">0/100</span>
+        </div>
+        <button id="btn-sound-toggle" class="icon-btn" title="Toggle Sound">
+          <span id="sound-icon">🔊</span>
+        </button>
+        <button id="btn-toggle-ui" class="icon-btn" title="Hide UI (Press H)">
+          <span>👁️</span>
+        </button>
+      </div>
+
+      <!-- Live Track Progress Bar along bottom of top bar -->
+      <div id="track-progress-track">
+        <div id="track-progress-fill"></div>
+      </div>
+    </header>
+
+    <!-- Speed Lines Effect Overlay for High Speed Racing -->
+    <canvas id="speed-lines-canvas"></canvas>
+
+    <!-- Countdown Big Screen Overlay -->
+    <div id="countdown-overlay" class="hidden">
+      <div class="countdown-pulse-ring"></div>
+      <div id="countdown-number" class="countdown-bounce">3</div>
+      <div id="countdown-subtext">GET READY!</div>
+    </div>
+
+    <!-- Live In-Race HUD -->
+    <div id="race-hud" class="hidden">
+      <!-- Top 10 Live Leaderboard (Left Side) -->
+      <aside id="leaderboard-panel" class="glass hud-panel">
+        <div class="panel-header">
+          <span class="panel-title">🏆 LIVE RANKINGS</span>
+          <span class="panel-subtitle">TRACK PROGRESS</span>
+        </div>
+        <div id="leaderboard-list" class="leaderboard-entries">
+          <!-- Populated dynamically -->
+        </div>
+      </aside>
+
+      <!-- Interactive Track Powers Toolbar (Click on track or press Q/W/E/T/F) -->
+      <div id="interactive-toolbar" class="glass hud-panel">
+        <span class="control-label">TRACK POWERS (CLICK TRACK)</span>
+        <div class="btn-group" id="interactive-tool-buttons">
+          <button class="btn btn-sm active" data-tool="shockwave" title="Click track to blast marbles (Q)">💥 Shockwave</button>
+          <button class="btn btn-sm" data-tool="boost" title="Click track to drop turbo pad (W)">⚡ Boost</button>
+          <button class="btn btn-sm" data-tool="bumper" title="Click track to drop pinball bumper (E)">🧱 Bumper</button>
+          <button class="btn btn-sm" data-tool="magnet" title="Click track to spawn vortex magnet (T)">🧲 Vortex</button>
+          <button class="btn btn-sm" data-tool="follow" title="Click any marble to follow it (F)">📷 Follow</button>
+        </div>
+        <div class="divider-vertical"></div>
+        <div class="action-buttons">
+          <button id="btn-quake-hop" class="btn btn-sm btn-power" title="Hop all active marbles (G)">🌊 Quake</button>
+          <button id="btn-catchup-boost" class="btn btn-sm btn-power" title="Boost trailing marbles (B)">🚀 Catch-Up</button>
+        </div>
+      </div>
+
+      <!-- Center-Bottom Quick Controls & Speed Multipliers -->
+      <div id="bottom-controls" class="glass hud-panel">
+        <div class="control-group">
+          <span class="control-label">CAMERA</span>
+          <div class="btn-group" id="camera-buttons">
+            <button class="btn btn-sm active" data-cam="cinematic">Cinematic</button>
+            <button class="btn btn-sm" data-cam="leader">Leader</button>
+            <button class="btn btn-sm" data-cam="action">Action</button>
+            <button class="btn btn-sm" data-cam="free">Free</button>
+          </div>
+        </div>
+        <div class="divider-vertical"></div>
+        <div class="control-group">
+          <span class="control-label">SPEED</span>
+          <div class="btn-group" id="speed-buttons">
+            <button class="btn btn-sm" data-speed="0.5">0.5x</button>
+            <button class="btn btn-sm active" data-speed="1">1x</button>
+            <button class="btn btn-sm" data-speed="2">2x</button>
+            <button class="btn btn-sm" data-speed="4">4x</button>
+          </div>
+        </div>
+        <div class="divider-vertical"></div>
+        <div class="action-buttons">
+          <button id="btn-pause-race" class="btn btn-sm btn-icon" title="Pause / Resume">⏸️ Pause</button>
+          <button id="btn-restart-race" class="btn btn-sm" title="Restart with same track">🔄 Replay</button>
+          <button id="btn-new-track" class="btn btn-sm btn-accent" title="Generate new procedural track">🎲 New Track</button>
+          <button id="btn-return-menu" class="btn btn-sm btn-subtle" title="Main Menu">⚙️ Menu</button>
+        </div>
+      </div>
+
+      <!-- Current Leader Spotlight (Top Right) -->
+      <div id="leader-spotlight" class="glass hud-panel">
+        <div class="spotlight-header-row">
+          <div class="spotlight-badge" id="spotlight-badge">👑 CURRENT LEADER</div>
+          <button id="btn-reset-follow" class="btn btn-xs hidden" title="Return camera to Race Leader">👑 Leader</button>
+        </div>
+        <div class="spotlight-content">
+          <div class="marble-avatar" id="leader-avatar"></div>
+          <div class="spotlight-info">
+            <div class="leader-name" id="leader-name">Marble #42</div>
+            <div class="leader-speed-wrap">
+              <div class="speed-bar-track">
+                <div class="speed-bar-fill" id="leader-speed-bar"></div>
+              </div>
+              <div class="leader-details" id="leader-speed">Speed: 24.5 m/s</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Winner Alert Banner with Fast-Forward to Results -->
+      <div id="finish-alert-banner" class="glass hud-panel hidden">
+        <div class="finish-banner-info">
+          <span class="finish-trophy">👑</span>
+          <span id="finish-banner-text">WINNER HAS REACHED THE FINISH!</span>
+        </div>
+        <button id="btn-view-results-now" class="btn btn-accent btn-sm">🏆 View Full Leaderboard</button>
+      </div>
+    </div>
+
+    <!-- Main Menu Overlay -->
+    <div id="main-menu" class="menu-overlay">
+      <div class="menu-container glass">
+        <div class="menu-header">
+          <div class="title-wrap">
+            <h1 class="game-title">MARBLE<span class="accent-text">MAYHEM</span></h1>
+            <p class="game-tagline">PROCEDURAL 3D MARBLE RACING SIMULATOR</p>
+          </div>
+          <div class="version-tag">PRO PHYSICS v1.0</div>
+        </div>
+
+        <div class="menu-body">
+          <!-- Column 1: Race Configuration -->
+          <div class="config-section">
+            <div class="section-title">🏁 RACE SETTINGS</div>
+
+            <!-- Participant count -->
+            <div class="form-group">
+              <div class="label-row">
+                <label for="input-participants">Participants Count:</label>
+                <span class="value-badge" id="val-participants">100</span>
+              </div>
+              <input type="range" id="input-participants" min="2" max="300" value="100" class="styled-slider" />
+              <div class="quick-select-row">
+                <button class="btn-chip" data-count="25">25</button>
+                <button class="btn-chip" data-count="50">50</button>
+                <button class="btn-chip active" data-count="100">100</button>
+                <button class="btn-chip" data-count="150">150</button>
+                <button class="btn-chip" data-count="200">200</button>
+                <button class="btn-chip" data-count="300">300</button>
+              </div>
+            </div>
+
+            <!-- Game Mode -->
+            <div class="form-group">
+              <label>Game Mode:</label>
+              <div class="mode-cards" id="mode-selector">
+                <div class="mode-card active" data-mode="classic">
+                  <div class="mode-icon">🏆</div>
+                  <div class="mode-info">
+                    <div class="mode-name">Classic Race</div>
+                    <div class="mode-desc">Pure gravity race to the finish line</div>
+                  </div>
+                </div>
+                <div class="mode-card" data-mode="elimination">
+                  <div class="mode-icon">⚡</div>
+                  <div class="mode-info">
+                    <div class="mode-name">Elimination</div>
+                    <div class="mode-desc">Falling off or lagging behind eliminates balls</div>
+                  </div>
+                </div>
+                <div class="mode-card" data-mode="last_standing">
+                  <div class="mode-icon">🛡️</div>
+                  <div class="mode-info">
+                    <div class="mode-name">Last Marble Standing</div>
+                    <div class="mode-desc">Survive the lethal obstacles course</div>
+                  </div>
+                </div>
+                <div class="mode-card" data-mode="speed_race">
+                  <div class="mode-icon">🚀</div>
+                  <div class="mode-info">
+                    <div class="mode-name">Speed Race</div>
+                    <div class="mode-desc">Turbo boosts, massive ramps & fast pace</div>
+                  </div>
+                </div>
+                <div class="mode-card" data-mode="chaos">
+                  <div class="mode-icon">🌀</div>
+                  <div class="mode-info">
+                    <div class="mode-name">Chaos Mode</div>
+                    <div class="mode-desc">Hyper-bouncy marbles & crazy obstacles</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Column 2: Track & Simulation Parameters -->
+          <div class="config-section">
+            <div class="section-title">🛠️ TRACK & PHYSICS</div>
+
+            <!-- Track Length / Complexity -->
+            <div class="form-group">
+              <div class="label-row">
+                <label for="input-track-length">Track Sections (Length):</label>
+                <span class="value-badge" id="val-track-length">20 sections</span>
+              </div>
+              <input type="range" id="input-track-length" min="8" max="45" value="20" class="styled-slider" />
+            </div>
+
+            <!-- Obstacle Intensity -->
+            <div class="form-group">
+              <div class="label-row">
+                <label for="input-obstacles">Obstacle Intensity:</label>
+                <span class="value-badge" id="val-obstacles">Medium</span>
+              </div>
+              <div class="btn-group w-100" id="obstacle-buttons">
+                <button class="btn btn-sm" data-val="low">Low</button>
+                <button class="btn btn-sm active" data-val="medium">Medium</button>
+                <button class="btn btn-sm" data-val="high">High</button>
+                <button class="btn btn-sm" data-val="extreme">Extreme</button>
+              </div>
+            </div>
+
+            <!-- Ball Gravity & Bounciness -->
+            <div class="form-group">
+              <div class="label-row">
+                <label for="input-gravity">Gravity Scale:</label>
+                <span class="value-badge" id="val-gravity">1.0x (9.8 m/s²)</span>
+              </div>
+              <input type="range" id="input-gravity" min="0.5" max="2.0" step="0.1" value="1.0" class="styled-slider" />
+            </div>
+
+            <!-- Seed System -->
+            <div class="form-group">
+              <label for="input-seed">Random Seed:</label>
+              <div class="seed-input-row">
+                <input type="text" id="input-seed" class="styled-input" placeholder="e.g. MAYHEM-9824" />
+                <button id="btn-random-seed" class="btn btn-subtle" title="Generate New Seed">🎲</button>
+              </div>
+            </div>
+
+            <!-- Graphics Quality -->
+            <div class="form-group">
+              <label>Graphics Quality:</label>
+              <div class="btn-group w-100" id="quality-buttons">
+                <button class="btn btn-sm" data-quality="low">Low (60+ FPS)</button>
+                <button class="btn btn-sm" data-quality="medium">Medium</button>
+                <button class="btn btn-sm active" data-quality="high">High (Post FX & Shadows)</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="menu-footer">
+          <div class="keyboard-tips">
+            <span>⌨️ <b>H</b>: Toggle UI</span>
+            <span><b>SPACE</b>: Pause</span>
+            <span><b>1-4</b>: Camera Views</span>
+            <span><b>R</b>: Replay</span>
+          </div>
+          <div class="menu-actions">
+            <button id="btn-preview-track" class="btn btn-subtle">🎲 Preview Track</button>
+            <button id="btn-name-marbles-menu" class="btn btn-subtle">🏷️ Name Marbles</button>
+            <button id="btn-start-race" class="btn btn-accent btn-lg glow-pulse">🚀 START RACE</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Name Marbles Modal -->
+    <div id="naming-modal" class="menu-overlay hidden">
+      <div class="naming-container glass">
+        <div class="naming-header">
+          <div class="title-wrap">
+            <h2 class="game-title" style="font-size:1.8rem;">🏷️ NAME YOUR MARBLES</h2>
+            <p class="game-tagline">Enter all names in the text box below (one per line) or use individual cards!</p>
+          </div>
+          <div class="naming-presets">
+            <span class="preset-label">Presets:</span>
+            <button class="btn btn-sm btn-subtle" id="preset-heroes">⚡ Heroes</button>
+            <button class="btn btn-sm btn-subtle" id="preset-countries">🌍 Countries</button>
+            <button class="btn btn-sm btn-subtle" id="preset-animals">🦁 Animals</button>
+            <button class="btn btn-sm btn-subtle" id="preset-sweets">🍬 Sweets</button>
+            <button class="btn btn-sm btn-subtle" id="preset-reset">🔄 Reset</button>
+          </div>
+        </div>
+
+        <!-- Mode View Switcher -->
+        <div class="naming-mode-toolbar">
+          <div class="btn-group">
+            <button id="tab-bulk-names" class="btn btn-sm active">📝 Bulk Text Box (One Per Line)</button>
+            <button id="tab-card-names" class="btn btn-sm">🗂️ Individual Cards</button>
+          </div>
+          <div id="bulk-stats-badge" class="value-badge">0 / 100 names entered</div>
+        </div>
+
+        <!-- Bulk Text Box View -->
+        <div id="view-bulk-names" class="bulk-naming-view">
+          <div class="bulk-instructions">
+            Enter or paste names below, <b>one below another (one per line)</b>. Line 1 = Marble #1, Line 2 = Marble #2, etc.
+          </div>
+          <textarea id="textarea-bulk-names" class="styled-textarea" placeholder="Paste or type names one per line:&#10;Flash&#10;Blaze&#10;Titan&#10;Vortex&#10;Shadow..."></textarea>
+          <div class="bulk-actions-row">
+            <button id="btn-bulk-prefill" class="btn btn-sm btn-subtle">🔄 Pre-fill Default Names</button>
+            <button id="btn-bulk-clear" class="btn btn-sm btn-subtle">🧹 Clear Text Box</button>
+          </div>
+        </div>
+
+        <!-- Individual Cards View -->
+        <div id="view-card-names" class="card-naming-view hidden">
+          <div class="naming-search-bar">
+            <input type="text" id="input-search-marbles" class="styled-input" placeholder="🔍 Filter marbles by number or name..." />
+          </div>
+          <div class="naming-body" id="naming-marbles-list">
+            <!-- Populated dynamically with marble cards & input fields -->
+          </div>
+        </div>
+
+        <div class="naming-footer">
+          <button id="btn-naming-back" class="btn btn-subtle">⬅️ Back to Menu</button>
+          <button id="btn-naming-start" class="btn btn-accent btn-lg glow-pulse">🚀 LAUNCH RACE WITH THESE NAMES</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Results Overlay -->
+    <div id="results-overlay" class="menu-overlay hidden">
+      <div class="results-container glass">
+        <div class="results-header">
+          <h2 class="results-title">🏁 RACE FINISHED!</h2>
+          <p class="results-subtitle" id="results-subtitle">All marbles have completed the course</p>
+        </div>
+
+        <!-- Podium Showcase -->
+        <div class="podium-section" id="podium-container">
+          <!-- 2nd Place -->
+          <div class="podium-column silver" id="podium-2">
+            <div class="podium-rank">2ND</div>
+            <div class="podium-avatar" id="avatar-2"></div>
+            <div class="podium-name" id="name-2">#00</div>
+            <div class="podium-time" id="time-2">00:00.00</div>
+            <div class="podium-block p2-block">🥈</div>
+          </div>
+
+          <!-- 1st Place (Winner) -->
+          <div class="podium-column gold winner-glow" id="podium-1">
+            <div class="crown">👑</div>
+            <div class="podium-rank">WINNER</div>
+            <div class="podium-avatar winner-avatar" id="avatar-1"></div>
+            <div class="podium-name" id="name-1">#00</div>
+            <div class="podium-time" id="time-1">00:00.00</div>
+            <div class="podium-block p1-block">🥇</div>
+          </div>
+
+          <!-- 3rd Place -->
+          <div class="podium-column bronze" id="podium-3">
+            <div class="podium-rank">3RD</div>
+            <div class="podium-avatar" id="avatar-3"></div>
+            <div class="podium-name" id="name-3">#00</div>
+            <div class="podium-time" id="time-3">00:00.00</div>
+            <div class="podium-block p3-block">🥉</div>
+          </div>
+        </div>
+
+        <!-- Full Results Table -->
+        <div class="results-table-wrap">
+          <table class="results-table" id="full-results-table">
+            <thead>
+              <tr>
+                <th>Rank</th>
+                <th>Marble</th>
+                <th>Status</th>
+                <th>Finish Time</th>
+                <th>Max Speed</th>
+              </tr>
+            </thead>
+            <tbody id="results-table-body">
+              <!-- Populated via script -->
+            </tbody>
+          </table>
+        </div>
+
+        <div class="results-footer">
+          <button id="btn-replay-same-track" class="btn btn-subtle">🔄 Replay Same Track</button>
+          <button id="btn-results-new-track" class="btn btn-accent glow-pulse">🎲 New Random Track</button>
+          <button id="btn-results-menu" class="btn btn-subtle">⚙️ Main Menu</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Temporary notification toast (e.g. seed copied, camera switch) -->
+    <div id="toast" class="toast hidden">Seed copied!</div>
+  </div>
+
+  <script type="module" src="./src/main.ts"></script>
+</body>
+</html>
