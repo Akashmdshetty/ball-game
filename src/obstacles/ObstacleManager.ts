@@ -38,7 +38,7 @@ export class ObstacleManager {
   private soundManager: SoundManager;
   public onBoostTrigger?: () => void;
 
-  private padCooldowns: Map<string, number> = new Map();
+  private padCooldowns: Map<number, number> = new Map();
   private lastBoostSoundTime: number = 0;
   private lastBumperSoundTime: number = 0;
 
@@ -149,8 +149,9 @@ export class ObstacleManager {
 
     const now = performance.now() * 0.001;
 
-    const applyPadBoost = (padIdx: string, padPos: THREE.Vector3, padFwd: THREE.Vector3, strength: number, radiusSq: number) => {
-      for (const marble of marbles) {
+    const applyPadBoost = (padNumId: number, padPos: THREE.Vector3, padFwd: THREE.Vector3, strength: number, radiusSq: number) => {
+      for (let mIdx = 0; mIdx < marbles.length; mIdx++) {
+        const marble = marbles[mIdx];
         if (marble.isFinished || marble.isEliminated) continue;
 
         const t = marble.body.translation();
@@ -159,7 +160,7 @@ export class ObstacleManager {
         const dz = t.z - padPos.z;
         if (dx * dx + dy * dy + dz * dz >= radiusSq) continue;
 
-        const key = `${marble.id}:${padIdx}`;
+        const key = marble.id * 4096 + padNumId;
         const lastTime = this.padCooldowns.get(key) || 0;
         if (now - lastTime < 0.45) continue;
         this.padCooldowns.set(key, now);
@@ -184,13 +185,13 @@ export class ObstacleManager {
     // 1. Track boost pads
     for (let i = 0; i < track.boostPads.length; i++) {
       const pad = track.boostPads[i];
-      applyPadBoost(`track-${i}`, pad.position, pad.forward, pad.strength, 4.0 * 4.0);
+      applyPadBoost(i, pad.position, pad.forward, pad.strength, 4.0 * 4.0);
     }
 
     // 2. Player-dropped interactive boost pads
     for (let i = 0; i < this.tempBoosts.length; i++) {
       const tb = this.tempBoosts[i];
-      applyPadBoost(`temp-${i}`, tb.position, tb.forward, 20.0, 4.2 * 4.2);
+      applyPadBoost(2048 + i, tb.position, tb.forward, 20.0, 4.2 * 4.2);
     }
   }
 

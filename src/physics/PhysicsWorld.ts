@@ -30,6 +30,14 @@ export class PhysicsWorld {
     }
   }
 
+  public configurePerformanceMode(participantCount: number) {
+    if (!this.world) return;
+    const iters = participantCount > 450 ? 2 : participantCount > 200 ? 3 : 4;
+    if ('numSolverIterations' in this.world) {
+      (this.world as any).numSolverIterations = iters;
+    }
+  }
+
   public step(timeStep: number = 1 / 60) {
     if (!this.world) return;
     this.world.timestep = timeStep;
@@ -44,13 +52,14 @@ export class PhysicsWorld {
     radius: number,
     userData: CollisionUserData,
     bounciness: number = 0.5,
-    friction: number = 0.25
+    friction: number = 0.25,
+    useCcd: boolean = true
   ): { body: RAPIER.RigidBody; collider: RAPIER.Collider } {
     const bodyDesc = this.RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(position.x, position.y, position.z)
       .setLinearDamping(0.005)
       .setAngularDamping(0.01)
-      .setCcdEnabled(true);
+      .setCcdEnabled(useCcd);
 
     const body = this.world.createRigidBody(bodyDesc);
 

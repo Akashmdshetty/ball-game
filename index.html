@@ -2,14 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Marble Mayhem - 3D Random Marble Race Simulator</title>
   <link rel="stylesheet" href="./src/style.css" />
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
 </head>
-<body>
+<body class="mobile-ratio">
   <div id="game-container">
     <canvas id="webgl-canvas"></canvas>
 
@@ -32,6 +32,9 @@
           <span class="counter-label">FINISHED</span>
           <span class="counter-val highlight" id="hud-finished-count">0/100</span>
         </div>
+        <button id="btn-aspect-toggle" class="icon-btn" title="Switch 9:16 Mobile / Fullscreen Ratio">
+          <span id="aspect-icon">📱</span>
+        </button>
         <button id="btn-sound-toggle" class="icon-btn" title="Toggle Sound">
           <span id="sound-icon">🔊</span>
         </button>
@@ -96,6 +99,8 @@
             <button class="btn btn-sm" data-cam="action">Action</button>
             <button class="btn btn-sm" data-cam="free">Free</button>
           </div>
+          <button id="btn-touch-cam" class="btn btn-sm" title="Toggle Touch Drag & On-Screen Camera Pad">📱 Touch Cam</button>
+          <button id="btn-reset-cam-offset" class="btn btn-sm hidden" title="Reset Arrow/Touch Camera Offset (C)">↺ Reset</button>
         </div>
         <div class="divider-vertical"></div>
         <div class="control-group">
@@ -113,6 +118,22 @@
           <button id="btn-restart-race" class="btn btn-sm" title="Restart with same track">🔄 Replay</button>
           <button id="btn-new-track" class="btn btn-sm btn-accent" title="Generate new procedural track">🎲 New Track</button>
           <button id="btn-return-menu" class="btn btn-sm btn-subtle" title="Main Menu">⚙️ Menu</button>
+        </div>
+      </div>
+
+      <!-- Mobile / On-Screen Touch Camera Pad (toggled by Touch Cam button) -->
+      <div id="touch-cam-pad" class="glass hud-panel hidden">
+        <div class="touch-pad-title">🎮 CAM PAD</div>
+        <div class="touch-dpad-grid">
+          <button class="btn touch-btn" data-cam-hold="zoomIn" title="Zoom In (+)">➕</button>
+          <button class="btn touch-btn" data-cam-hold="up" title="Camera Higher (↑)">▲</button>
+          <button class="btn touch-btn" data-cam-hold="zoomOut" title="Zoom Out (-)">➖</button>
+          <button class="btn touch-btn" data-cam-hold="left" title="Orbit Left (←)">◀</button>
+          <button class="btn touch-btn touch-reset-btn" id="btn-touch-cam-reset" title="Reset Camera Angle (C)">↺</button>
+          <button class="btn touch-btn" data-cam-hold="right" title="Orbit Right (→)">▶</button>
+          <div></div>
+          <button class="btn touch-btn" data-cam-hold="down" title="Camera Lower (↓)">▼</button>
+          <div></div>
         </div>
       </div>
 
@@ -154,7 +175,10 @@
             <h1 class="game-title">MARBLE<span class="accent-text">MAYHEM</span></h1>
             <p class="game-tagline">PROCEDURAL 3D MARBLE RACING SIMULATOR</p>
           </div>
-          <div class="version-tag">PRO PHYSICS v1.0</div>
+          <div class="header-badges">
+            <button id="btn-menu-aspect" class="btn btn-xs btn-subtle" title="Toggle 9:16 Mobile / Wide Screen">📱 9:16 Mobile</button>
+            <div class="version-tag">PRO PHYSICS v1.0</div>
+          </div>
         </div>
 
         <div class="menu-body">
@@ -168,14 +192,14 @@
                 <label for="input-participants">Participants Count:</label>
                 <span class="value-badge" id="val-participants">100</span>
               </div>
-              <input type="range" id="input-participants" min="2" max="300" value="100" class="styled-slider" />
+              <input type="range" id="input-participants" min="2" max="1000" value="100" class="styled-slider" />
               <div class="quick-select-row">
-                <button class="btn-chip" data-count="25">25</button>
                 <button class="btn-chip" data-count="50">50</button>
                 <button class="btn-chip active" data-count="100">100</button>
-                <button class="btn-chip" data-count="150">150</button>
-                <button class="btn-chip" data-count="200">200</button>
-                <button class="btn-chip" data-count="300">300</button>
+                <button class="btn-chip" data-count="250">250</button>
+                <button class="btn-chip" data-count="500">500</button>
+                <button class="btn-chip" data-count="750">750</button>
+                <button class="btn-chip" data-count="1000">1000</button>
               </div>
             </div>
 
@@ -284,6 +308,8 @@
             <span>⌨️ <b>H</b>: Toggle UI</span>
             <span><b>SPACE</b>: Pause</span>
             <span><b>1-4</b>: Camera Views</span>
+            <span><b>⬅️⬆️⬇️➡️</b>: Orbit Cam</span>
+            <span><b>C</b>: Reset Cam</span>
             <span><b>R</b>: Replay</span>
           </div>
           <div class="menu-actions">

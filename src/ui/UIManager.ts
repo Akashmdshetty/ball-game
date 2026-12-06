@@ -1,6 +1,6 @@
 import { RaceController, RaceState } from '../game/RaceController';
 import { MarbleParticipant } from '../participants/MarbleManager';
-import { CameraSystem, CameraMode } from '../camera/CameraSystem';
+import { CameraSystem, CameraMode, CameraHoldAction } from '../camera/CameraSystem';
 import { SceneManager, GraphicsQuality } from '../renderer/SceneManager';
 import { SoundManager } from '../audio/SoundManager';
 import { PRNG } from '../core/PRNG';
@@ -37,6 +37,9 @@ export class UIManager {
   private spotlightBadge!: HTMLElement;
   private btnResetFollow!: HTMLButtonElement;
   private interactiveToolbar!: HTMLElement;
+  private btnTouchCam!: HTMLButtonElement;
+  private btnResetCamOffset!: HTMLButtonElement;
+  private touchCamPad!: HTMLElement;
   private trackProgressFill!: HTMLElement;
   private finishAlertBanner!: HTMLElement;
   private finishBannerText!: HTMLElement;
@@ -74,6 +77,7 @@ export class UIManager {
   private btnBulkPrefill!: HTMLButtonElement;
   private btnBulkClear!: HTMLButtonElement;
   private activeNamingTab: 'bulk' | 'card' = 'bulk';
+  private cardsRenderedForCount: number = -1;
 
   private resultsOverlay!: HTMLElement;
   private resultsTableBody!: HTMLElement;
@@ -123,6 +127,9 @@ export class UIManager {
     this.spotlightBadge = document.getElementById('spotlight-badge')!;
     this.btnResetFollow = document.getElementById('btn-reset-follow') as HTMLButtonElement;
     this.interactiveToolbar = document.getElementById('interactive-toolbar')!;
+    this.btnTouchCam = document.getElementById('btn-touch-cam') as HTMLButtonElement;
+    this.btnResetCamOffset = document.getElementById('btn-reset-cam-offset') as HTMLButtonElement;
+    this.touchCamPad = document.getElementById('touch-cam-pad')!;
     this.trackProgressFill = document.getElementById('track-progress-fill')!;
     this.finishAlertBanner = document.getElementById('finish-alert-banner')!;
     this.finishBannerText = document.getElementById('finish-banner-text')!;
@@ -350,6 +357,51 @@ export class UIManager {
       });
     });
 
+    // Sync initial Touch Cam toggle state (auto-enabled on touchscreens)
+    const syncTouchCamUI = () => {
+      const enabled = this.cameraSystem.touchCamEnabled;
+      this.btnTouchCam.classList.toggle('active', enabled);
+      this.touchCamPad.classList.toggle('hidden', !enabled);
+    };
+    syncTouchCamUI();
+
+    this.btnTouchCam.addEventListener('click', () => {
+      this.cameraSystem.setTouchCamEnabled(!this.cameraSystem.touchCamEnabled);
+      syncTouchCamUI();
+      this.showToast(
+        this.cameraSystem.touchCamEnabled
+          ? '📱 Touch Cam ON (Drag screen or use D-Pad)'
+          : '📱 Touch Cam OFF'
+      );
+    });
+
+    const resetOffsets = () => {
+      this.cameraSystem.resetManualOffsets();
+      this.showToast('↺ Camera Angle Reset');
+    };
+    this.btnResetCamOffset.addEventListener('click', resetOffsets);
+    document.getElementById('btn-touch-cam-reset')?.addEventListener('click', resetOffsets);
+
+    this.cameraSystem.onManualOffsetChange = (hasOffset) => {
+      this.btnResetCamOffset.classList.toggle('hidden', !hasOffset);
+    };
+
+    // On-screen Touch D-Pad continuous hold controls
+    document.querySelectorAll('[data-cam-hold]').forEach(btn => {
+      const action = btn.getAttribute('data-cam-hold') as CameraHoldAction;
+      const startHold = (e: Event) => {
+        e.preventDefault();
+        this.cameraSystem.setManualHold(action, true);
+      };
+      const endHold = () => {
+        this.cameraSystem.setManualHold(action, false);
+      };
+      btn.addEventListener('pointerdown', startHold);
+      btn.addEventListener('pointerup', endHold);
+      btn.addEventListener('pointerleave', endHold);
+      btn.addEventListener('pointercancel', endHold);
+    });
+
     // 11b. Interactive Track Powers Toolbar
     const selectTool = (tool: InteractiveTool) => {
       this.controller.setActiveTool(tool);
@@ -445,7 +497,25 @@ export class UIManager {
       this.mainMenu.classList.remove('hidden');
     });
 
-    // 15. Sound & UI Toggles
+    // 15. Sound, Aspect Ratio & UI Toggles
+    const aspectIcon = document.getElementById('aspect-icon');
+    const btnMenuAspect = document.getElementById('btn-menu-aspect');
+    const syncAspectUI = () => {
+      const isMobile = document.body.classList.contains('mobile-ratio');
+      if (aspectIcon) aspectIcon.textContent = isMobile ? '📱' : '🖥️';
+      if (btnMenuAspect) btnMenuAspect.textContent = isMobile ? '📱 9:16 Mobile' : '🖥️ Wide Screen';
+      this.sceneManager.onWindowResize();
+      this.resizeSpeedLines();
+    };
+    const toggleAspectRatio = () => {
+      document.body.classList.toggle('mobile-ratio');
+      syncAspectUI();
+      const isMobile = document.body.classList.contains('mobile-ratio');
+      this.showToast(isMobile ? '📱 9:16 Mobile Screen Ratio' : '🖥️ Fullscreen Wide Ratio');
+    };
+    document.getElementById('btn-aspect-toggle')?.addEventListener('click', toggleAspectRatio);
+    btnMenuAspect?.addEventListener('click', toggleAspectRatio);
+
     this.btnSoundToggle.addEventListener('click', () => {
       const muted = this.soundManager.toggleMute();
       this.soundIcon.textContent = muted ? '🔇' : '🔊';
@@ -517,8 +587,8 @@ export class UIManager {
     this.textareaBulkNames.value = lines.join('\n');
     this.updateBulkStats();
 
-    // 2. Render individual card inputs
-    this.renderCardInputs();
+    // 2. Lazy-render cards only when user switches to Individual Cards tab
+    this.cardsRenderedForCount = -1;
 
     // 3. Switch to Bulk view by default (per user request)
     this.switchNamingTab('bulk');
@@ -531,13 +601,19 @@ export class UIManager {
       this.tabCardNames.classList.remove('active');
       this.viewBulkNames.classList.remove('hidden');
       this.viewCardNames.classList.add('hidden');
-      // Sync from card inputs to textarea
-      this.syncCardsToTextarea();
+      // Sync from card inputs to textarea if cards were rendered
+      if (this.cardsRenderedForCount === this.controller.config.participantCount) {
+        this.syncCardsToTextarea();
+      }
     } else {
       this.tabCardNames.classList.add('active');
       this.tabBulkNames.classList.remove('active');
       this.viewCardNames.classList.remove('hidden');
       this.viewBulkNames.classList.add('hidden');
+      if (this.cardsRenderedForCount !== this.controller.config.participantCount) {
+        this.renderCardInputs();
+        this.cardsRenderedForCount = this.controller.config.participantCount;
+      }
       // Sync from textarea to card inputs
       this.syncTextareaToCards();
     }
@@ -685,7 +761,7 @@ export class UIManager {
 
   private toggleUIVisibility() {
     this.isUIHidden = !this.isUIHidden;
-    const targets = [this.topBar, this.raceHud, this.leaderboardList, this.interactiveToolbar, document.getElementById('leader-spotlight')];
+    const targets = [this.topBar, this.raceHud, this.leaderboardList, this.interactiveToolbar, this.touchCamPad, document.getElementById('leader-spotlight')];
     targets.forEach(t => {
       if (t) t.style.opacity = this.isUIHidden ? '0' : '1';
     });
@@ -890,8 +966,9 @@ export class UIManager {
 
   private resizeSpeedLines() {
     if (!this.speedLinesCanvas) return;
-    this.speedLinesCanvas.width = window.innerWidth;
-    this.speedLinesCanvas.height = window.innerHeight;
+    const parent = this.speedLinesCanvas.parentElement;
+    this.speedLinesCanvas.width = parent?.clientWidth || window.innerWidth;
+    this.speedLinesCanvas.height = parent?.clientHeight || window.innerHeight;
   }
 
   public updateFrame(delta: number) {

@@ -510,31 +510,39 @@ export function createStartingPlatform(
   const right = new THREE.Vector3(Math.cos(heading), 0, -Math.sin(heading));
 
   const width = STANDARD_WIDTH;
-  const cols = Math.min(8, Math.max(4, Math.floor(width / 1.6)));
-  const rows = Math.ceil(participantCount / cols);
-  const spacingX = (width - 2.4) / cols;
-  const spacingZ = 1.7;
+  const cols = 10;
+  const maxRowsPerLayer = 22;
+  const perLayer = cols * maxRowsPerLayer;
+  const layers = Math.max(1, Math.ceil(participantCount / perLayer));
+  const rowsInLayer = Math.min(maxRowsPerLayer, Math.ceil(participantCount / cols));
+  const spacingX = (width - 2.0) / cols;
+  const spacingZ = 1.35;
 
-  const length = Math.max(34.0, rows * spacingZ + 16.0);
+  const startZ = 3.0;
+  const lastRowZ = startZ + Math.max(0, rowsInLayer - 1) * spacingZ;
+  const gateDist = Math.max(28.0, lastRowZ + 4.5);
+  const length = gateDist + 8.0;
   const slope = 0.08;
+  const railHeight = Math.max(STANDARD_RAIL_HEIGHT + 1.4, 2.5 + layers * 1.4);
 
-  const segment = buildChuteSegment(physics, startPos, heading, length, width, slope, STANDARD_RAIL_HEIGHT + 1.4);
+  const segment = buildChuteSegment(physics, startPos, heading, length, width, slope, railHeight);
   group.add(segment.group);
   rigidBodies.push(...segment.rigidBodies);
   colliders.push(...segment.colliders);
   checkpoints.push(...segment.checkpoints);
 
   // Sturdy Rear Back-Wall
-  const backWallGeo = new THREE.BoxGeometry(width + RAIL_THICKNESS * 2, 5.2, 1.0);
+  const backWallH = Math.max(5.2, railHeight + 1.0);
+  const backWallGeo = new THREE.BoxGeometry(width + RAIL_THICKNESS * 2, backWallH, 1.0);
   const backWallMesh = new THREE.Mesh(backWallGeo, TrackMaterials.guardRail);
-  backWallMesh.position.copy(startPos).add(new THREE.Vector3(0, 2.6, 0)).add(forward.clone().multiplyScalar(-0.5));
+  backWallMesh.position.copy(startPos).add(new THREE.Vector3(0, backWallH * 0.5, 0)).add(forward.clone().multiplyScalar(-0.5));
   backWallMesh.quaternion.copy(segment.endFrame.quaternion);
   group.add(backWallMesh);
 
   const backWallPhys = physics.createFixedBox(
     backWallMesh.position,
     backWallMesh.quaternion,
-    new THREE.Vector3((width + RAIL_THICKNESS * 2) * 0.5, 2.6, 0.5),
+    new THREE.Vector3((width + RAIL_THICKNESS * 2) * 0.5, backWallH * 0.5, 0.5),
     0.1,
     0.4,
     { type: 'track' }
@@ -542,10 +550,9 @@ export function createStartingPlatform(
   rigidBodies.push(backWallPhys.body);
   colliders.push(backWallPhys.collider);
 
-  // Drop Gate located at 85% of length
-  const gateDist = length * 0.85;
+  // Drop Gate located past the last row
   const gateWidth = width - 0.2;
-  const gateHeight = 2.6;
+  const gateHeight = Math.max(2.6, 1.8 + layers * 1.4);
   const gateThickness = 0.6;
 
   const gateGeo = new THREE.BoxGeometry(gateWidth, gateHeight, gateThickness);
@@ -581,12 +588,13 @@ export function createStartingPlatform(
 
   const openGate = () => {
     isGateOpen = true;
+    const dropDist = gateHeight + 10.0;
     gatePhysics.body.setNextKinematicTranslation({
       x: gateMesh.position.x,
-      y: gateMesh.position.y - 12.0,
+      y: gateMesh.position.y - dropDist,
       z: gateMesh.position.z
     });
-    gateMesh.position.y -= 12.0;
+    gateMesh.position.y -= dropDist;
   };
 
   const movingObstacles = [
@@ -605,23 +613,25 @@ export function createStartingPlatform(
     }
   ];
 
-  // Safe grounded spawn coordinates
+  // Safe grounded multi-layer spawn coordinates (supports 1000+ marbles behind gate)
   const spawnPositions: THREE.Vector3[] = [];
   const ballRadius = 0.55;
-  const startZ = 3.5;
 
   for (let i = 0; i < participantCount; i++) {
-    const row = Math.floor(i / cols);
-    const col = i % cols;
+    const layer = Math.floor(i / perLayer);
+    const inLayer = i % perLayer;
+    const row = Math.floor(inLayer / cols);
+    const col = inLayer % cols;
 
-    const offsetX = (col - (cols - 1) * 0.5) * spacingX;
+    const offsetX = (col - (cols - 1) * 0.5) * spacingX + (layer % 2 === 1 ? 0.35 : 0);
     const offsetZ = startZ + row * spacingZ;
     const dropY = offsetZ * slope;
+    const layerY = layer * 1.3;
 
     const marblePos = startPos.clone()
       .add(forward.clone().multiplyScalar(offsetZ))
       .add(right.clone().multiplyScalar(offsetX))
-      .add(new THREE.Vector3(0, -dropY + ballRadius + 0.15, 0));
+      .add(new THREE.Vector3(0, -dropY + ballRadius + 0.15 + layerY, 0));
 
     spawnPositions.push(marblePos);
   }

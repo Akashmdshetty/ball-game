@@ -57,6 +57,8 @@ export class RaceController {
   private finishCheckRadiusSq: number = 25;
   private lowestTrackY: number = -50;
   private raycaster: THREE.Raycaster = new THREE.Raycaster();
+  private rankingTimer: number = 0;
+  private _sunTarget: THREE.Vector3 = new THREE.Vector3();
 
   // UI callbacks
   public onStateChange?: (state: RaceState) => void;
@@ -93,6 +95,7 @@ export class RaceController {
     }
     this.prng = new PRNG(this.config.seed);
     this.physics.setGravity(this.config.gravityScale);
+    this.physics.configurePerformanceMode(this.config.participantCount);
     this.setState('generating');
     this.obstacleManager.clearInteractive();
     this.cameraSystem.followedMarble = null;
@@ -128,6 +131,7 @@ export class RaceController {
     this.rankedMarbles = [...this.marbleManager.marbles];
     this.leader = this.rankedMarbles[0] || null;
     this.raceTime = 0;
+    this.rankingTimer = 0;
     this.finishGracePeriod = -1;
 
     // Update finish trigger box dimensions
@@ -183,8 +187,11 @@ export class RaceController {
     if (this.state === 'racing' || this.state === 'finished') {
       this.raceTime += effectiveDelta;
 
-      // Rapier physics stepping
-      const subSteps = this.timeMultiplier > 2 ? 3 : 2;
+      // Adaptive Rapier physics stepping for high marble counts (1000+ marbles)
+      const count = this.marbleManager.marbles.length;
+      const subSteps = count > 400
+        ? (this.timeMultiplier >= 2 ? 2 : 1)
+        : (this.timeMultiplier > 2 ? 3 : 2);
       const stepDelta = effectiveDelta / subSteps;
       for (let s = 0; s < subSteps; s++) {
         this.physics.step(stepDelta);
@@ -206,10 +213,14 @@ export class RaceController {
         this.lowestTrackY
       );
 
-      // Check finish line crossings
+      // Check finish line crossings & throttled 10 Hz leaderboard sorting/DOM update
       if (this.state === 'racing') {
-        this.checkFinishLine();
-        this.updateRankings();
+        const hadFinish = this.checkFinishLine();
+        this.rankingTimer += delta;
+        if (hadFinish || this.rankingTimer >= 0.1) {
+          this.rankingTimer = 0;
+          this.updateRankings();
+        }
 
         // Handle countdown timer after winner has crossed
         if (this.finishGracePeriod > 0) {
@@ -226,7 +237,8 @@ export class RaceController {
     const targetEntity = this.cameraSystem.followedMarble || this.leader || this.marbleManager.marbles[0] || null;
     if (targetEntity) {
       const t = targetEntity.body.translation();
-      this.sceneManager.updateSunPosition(new THREE.Vector3(t.x, t.y, t.z));
+      this._sunTarget.set(t.x, t.y, t.z);
+      this.sceneManager.updateSunPosition(this._sunTarget);
     }
 
     this.cameraSystem.update(
@@ -238,13 +250,16 @@ export class RaceController {
     );
   }
 
-  private checkFinishLine() {
-    if (!this.currentTrack?.finishLine) return;
+  private checkFinishLine(): boolean {
+    if (!this.currentTrack?.finishLine) return false;
     const finishPos = this.currentTrack.finishLine.position;
     const finishRadiusSq = this.finishCheckRadiusSq;
     const totalDist = this.currentTrack.totalDistance;
+    const marbles = this.marbleManager.marbles;
+    let newFinish = false;
 
-    for (const marble of this.marbleManager.marbles) {
+    for (let i = 0; i < marbles.length; i++) {
+      const marble = marbles[i];
       if (marble.isFinished || marble.isEliminated) continue;
 
       const t = marble.body.translation();
@@ -262,13 +277,13 @@ export class RaceController {
         marble.finishTime = this.raceTime;
         marble.finishRank = this.finishedMarbles.length + 1;
         this.finishedMarbles.push(marble);
+        newFinish = true;
 
         // Sound & celebratory feedback on first 3 finishers
         if (marble.finishRank === 1) {
           this.soundManager.playFinish();
           this.triggerConfetti();
           this.onWinnerDeclared?.(marble);
-          // Start 15-second grace period for remaining marbles
           if (this.finishGracePeriod < 0) {
             this.finishGracePeriod = 15.0;
           }
@@ -276,31 +291,38 @@ export class RaceController {
           this.soundManager.playFinish();
           this.triggerConfetti();
         }
-
-        // Check if all active marbles finished
-        const activeMarbles = this.marbleManager.marbles.filter(m => !m.isEliminated);
-        if (this.finishedMarbles.length >= activeMarbles.length) {
-          this.finishRace();
-        }
       }
     }
 
-    // Last marble standing mode check
-    if (this.config.mode === 'last_standing') {
-      const surviving = this.marbleManager.marbles.filter(m => !m.isEliminated);
-      if (surviving.length === 1 && !surviving[0].isFinished) {
-        surviving[0].isFinished = true;
-        surviving[0].finishTime = this.raceTime;
-        surviving[0].finishRank = 1;
-        this.finishedMarbles.push(surviving[0]);
-        this.finishRace();
+    // Count active (non-eliminated) marbles without array allocation
+    let activeCount = 0;
+    let firstSurviving: MarbleParticipant | null = null;
+    for (let i = 0; i < marbles.length; i++) {
+      if (!marbles[i].isEliminated) {
+        activeCount++;
+        if (!firstSurviving) firstSurviving = marbles[i];
       }
     }
+
+    if (newFinish && this.finishedMarbles.length >= activeCount) {
+      this.finishRace();
+    }
+
+    if (this.config.mode === 'last_standing' && activeCount === 1 && firstSurviving && !firstSurviving.isFinished) {
+      firstSurviving.isFinished = true;
+      firstSurviving.finishTime = this.raceTime;
+      firstSurviving.finishRank = 1;
+      this.finishedMarbles.push(firstSurviving);
+      this.finishRace();
+      newFinish = true;
+    }
+
+    return newFinish;
   }
 
   private updateRankings() {
-    // Sort: 1. Finished marbles by finishRank, 2. Active marbles by progressDistance descending, 3. Eliminated
-    this.rankedMarbles = [...this.marbleManager.marbles].sort((a, b) => {
+    // Sort in-place on rankedMarbles (1. Finished by rank, 2. Active by distance, 3. Eliminated)
+    this.rankedMarbles.sort((a, b) => {
       if (a.isFinished && b.isFinished) return (a.finishRank || 0) - (b.finishRank || 0);
       if (a.isFinished) return -1;
       if (b.isFinished) return 1;
@@ -313,7 +335,7 @@ export class RaceController {
     });
 
     this.leader = this.rankedMarbles[0] || null;
-    this.marbleManager.updateBadgeVisibility(this.rankedMarbles);
+    this.marbleManager.updateBadgeVisibility(this.rankedMarbles, this.cameraSystem.followedMarble);
     this.onLeaderboardUpdate?.(this.rankedMarbles, this.leader);
   }
 
@@ -404,6 +426,7 @@ export class RaceController {
 
   public clearFollowedMarble() {
     this.cameraSystem.followedMarble = null;
+    this.marbleManager.updateBadgeVisibility(this.rankedMarbles, null);
     this.onFollowedMarbleChange?.(null);
   }
 
@@ -412,6 +435,7 @@ export class RaceController {
     if (this.cameraSystem.mode === 'action') {
       this.cameraSystem.setMode('leader');
     }
+    this.marbleManager.updateBadgeVisibility(this.rankedMarbles, marble);
     this.onFollowedMarbleChange?.(marble);
   }
 

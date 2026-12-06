@@ -18,10 +18,12 @@ export class SceneManager {
     this.canvas = canvas;
     this.scene = new THREE.Scene();
 
+    const { width, height } = this.getViewportSize();
+
     // Perspective Camera with wide field of view for dynamic race framing
     this.camera = new THREE.PerspectiveCamera(
       60,
-      window.innerWidth / window.innerHeight,
+      width / height,
       0.1,
       2000
     );
@@ -33,7 +35,7 @@ export class SceneManager {
       antialias: true,
       powerPreference: 'high-performance'
     });
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.setSize(width, height, false);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
@@ -67,8 +69,19 @@ export class SceneManager {
     this.buildSky();
     this.buildAtmosphericClouds();
 
-    // Window resize handler
+    // Window & container resize handler (supports 9:16 mobile frame toggling)
     window.addEventListener('resize', () => this.onWindowResize());
+    if (typeof ResizeObserver !== 'undefined' && this.canvas.parentElement) {
+      const ro = new ResizeObserver(() => this.onWindowResize());
+      ro.observe(this.canvas.parentElement);
+    }
+  }
+
+  private getViewportSize(): { width: number; height: number } {
+    const parent = this.canvas.parentElement;
+    const width = Math.max(1, parent?.clientWidth || window.innerWidth);
+    const height = Math.max(1, parent?.clientHeight || window.innerHeight);
+    return { width, height };
   }
 
   private buildSky() {
@@ -196,8 +209,9 @@ export class SceneManager {
   }
 
   public onWindowResize() {
-    this.camera.aspect = window.innerWidth / window.innerHeight;
+    const { width, height } = this.getViewportSize();
+    this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.setSize(width, height, false);
   }
 }

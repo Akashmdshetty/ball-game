@@ -4,6 +4,8 @@ import { PhysicsWorld } from '../physics/PhysicsWorld';
 import { CheckpointMarker } from '../track/TrackPiece';
 import { SoundManager } from '../audio/SoundManager';
 
+const MAX_VISIBLE_BADGES = 18;
+
 export interface MarbleParticipant {
   id: number;
   number: number;
@@ -25,6 +27,16 @@ export interface MarbleParticipant {
   maxSpeed: number;
   stuckTimer: number;
   lastValidPosition: THREE.Vector3;
+  hiddenInMesh?: boolean;
+}
+
+interface PooledBadge {
+  sprite: THREE.Sprite;
+  canvas: HTMLCanvasElement | null;
+  texture: THREE.CanvasTexture | null;
+  assignedMarbleId: number;
+  assignedName: string;
+  targetMarble: MarbleParticipant | null;
 }
 
 export class MarbleManager {
@@ -34,9 +46,16 @@ export class MarbleManager {
 
   public marbles: MarbleParticipant[] = [];
   public instancedMesh!: THREE.InstancedMesh;
-  private badgeSprites: THREE.Sprite[] = [];
-  private dummy: THREE.Object3D = new THREE.Object3D();
+  private badgePool: PooledBadge[] = [];
   private sphereRadius: number = 0.55;
+
+  // Reusable scratch objects to eliminate per-frame GC allocations
+  private _pos: THREE.Vector3 = new THREE.Vector3();
+  private _quat: THREE.Quaternion = new THREE.Quaternion();
+  private _scaleOne: THREE.Vector3 = new THREE.Vector3(1, 1, 1);
+  private _scaleZero: THREE.Vector3 = new THREE.Vector3(0.0001, 0.0001, 0.0001);
+  private _mat4: THREE.Matrix4 = new THREE.Matrix4();
+  private _toCenter: THREE.Vector3 = new THREE.Vector3();
 
   constructor(physics: PhysicsWorld, scene: THREE.Scene, soundManager: SoundManager) {
     this.physics = physics;
@@ -47,8 +66,7 @@ export class MarbleManager {
   /**
    * Generates high-contrast, vibrant, visually distinguishable colors
    */
-  private generateVibrantColor(index: number, total: number): THREE.Color {
-    // Golden ratio hue distribution + varied saturation/lightness
+  private generateVibrantColor(index: number): THREE.Color {
     const hue = (index * 0.618033988749895) % 1.0;
     const saturation = 0.85 + (index % 3) * 0.05;
     const lightness = 0.5 + (index % 4) * 0.08;
@@ -72,21 +90,18 @@ export class MarbleManager {
     const boxH = 68;
     const radius = 18;
 
-    // 1. Tag Container Card with rounded corners
     ctx.save();
     ctx.beginPath();
     ctx.roundRect(boxX, boxY, boxW, boxH, radius);
     ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
     ctx.fill();
 
-    // Colored accent border with subtle neon glow
     ctx.lineWidth = 3.5;
     ctx.strokeStyle = colorHex;
     ctx.shadowColor = colorHex;
     ctx.shadowBlur = 8;
     ctx.stroke();
 
-    // 2. Downward pointer caret anchored to marble
     ctx.beginPath();
     const midX = w / 2;
     ctx.moveTo(midX - 14, boxY + boxH);
@@ -100,7 +115,6 @@ export class MarbleManager {
     ctx.stroke();
     ctx.restore();
 
-    // 3. Left Number Circle Badge
     const circleX = boxX + 38;
     const circleY = boxY + boxH / 2;
     const circleR = 23;
@@ -114,7 +128,6 @@ export class MarbleManager {
     ctx.strokeStyle = '#ffffff';
     ctx.stroke();
 
-    // Number text inside circle
     ctx.fillStyle = '#ffffff';
     ctx.font = '900 22px "Outfit", -apple-system, sans-serif';
     ctx.textAlign = 'center';
@@ -124,7 +137,6 @@ export class MarbleManager {
     ctx.fillText(num.toString(), circleX, circleY);
     ctx.restore();
 
-    // 4. Marble Racer Name Text
     ctx.save();
     ctx.fillStyle = '#ffffff';
     ctx.textAlign = 'left';
@@ -147,16 +159,25 @@ export class MarbleManager {
   }
 
   /**
-   * Creates a crisp text canvas sprite for marble racer name tags
+   * Creates a pooled reusable badge sprite (max 18 total even for 1000+ marbles)
    */
-  private createNameTag(num: number, color: THREE.Color, name: string): THREE.Sprite {
+  private createPooledBadge(): PooledBadge {
     if (typeof document === 'undefined') {
-      return new THREE.Sprite();
+      const sprite = new THREE.Sprite();
+      sprite.visible = false;
+      return {
+        sprite,
+        canvas: null,
+        texture: null,
+        assignedMarbleId: -1,
+        assignedName: '',
+        targetMarble: null
+      };
     }
+
     const canvas = document.createElement('canvas');
     canvas.width = 360;
     canvas.height = 100;
-    this.drawTagCanvas(canvas, num, color, name);
 
     const texture = new THREE.CanvasTexture(canvas);
     texture.minFilter = THREE.LinearFilter;
@@ -169,14 +190,22 @@ export class MarbleManager {
     });
 
     const sprite = new THREE.Sprite(spriteMat);
-    // Aspect ratio 360 / 100 = 3.6 -> scale (2.4, 0.67, 1)
     sprite.scale.set(2.4, 0.67, 1);
     sprite.renderOrder = 999;
-    return sprite;
+    sprite.visible = false;
+
+    return {
+      sprite,
+      canvas,
+      texture,
+      assignedMarbleId: -1,
+      assignedName: '',
+      targetMarble: null
+    };
   }
 
   /**
-   * Spawns marble participants in a clean non-overlapping grid formation behind the gate
+   * Spawns marble participants in a clean non-overlapping formation behind the gate
    */
   public spawnParticipants(
     count: number,
@@ -189,7 +218,9 @@ export class MarbleManager {
     this.clear();
 
     const ballRadius = this.sphereRadius;
-    const sphereGeo = new THREE.SphereGeometry(ballRadius, 24, 24);
+    // Adaptive sphere LOD so 1000+ marbles render at high FPS
+    const segments = count > 500 ? 10 : count > 250 ? 14 : count > 100 ? 18 : 24;
+    const sphereGeo = new THREE.SphereGeometry(ballRadius, segments, segments);
     const sphereMat = new THREE.MeshStandardMaterial({
       roughness: 0.25,
       metalness: 0.25,
@@ -197,22 +228,30 @@ export class MarbleManager {
     });
 
     this.instancedMesh = new THREE.InstancedMesh(sphereGeo, sphereMat, count);
-    this.instancedMesh.castShadow = true;
-    this.instancedMesh.receiveShadow = true;
-    this.instancedMesh.frustumCulled = false; // Prevents Three.js from culling marbles as they move down the course!
+    this.instancedMesh.castShadow = count <= 750;
+    this.instancedMesh.receiveShadow = count <= 350;
+    this.instancedMesh.frustumCulled = false;
     this.scene.add(this.instancedMesh);
 
-    // Fallback grid calculations if presetSpawnPositions is not supplied
     const cols = Math.min(10, Math.max(4, Math.floor(Math.sqrt(count * 1.5))));
     const spacingX = ballRadius * 2.3;
     const spacingZ = ballRadius * 2.3;
 
     const bounciness = isChaos ? 0.75 : 0.45;
     const friction = isChaos ? 0.02 : 0.04;
+    const useCcd = count <= 350;
+
+    // Create fixed small pool of floating badges
+    const poolSize = Math.min(count, MAX_VISIBLE_BADGES);
+    for (let k = 0; k < poolSize; k++) {
+      const slot = this.createPooledBadge();
+      this.scene.add(slot.sprite);
+      this.badgePool.push(slot);
+    }
 
     for (let i = 0; i < count; i++) {
       const num = i + 1;
-      const color = this.generateVibrantColor(i, count);
+      const color = this.generateVibrantColor(i);
       const colorHex = '#' + color.getHexString();
 
       let spawnPos: THREE.Vector3;
@@ -233,17 +272,11 @@ export class MarbleManager {
         ballRadius,
         { type: 'marble', id: num },
         bounciness,
-        friction
+        friction,
+        useCcd
       );
 
       const assignedName = (customNames && customNames[i]) ? customNames[i] : `Marble #${num}`;
-
-      // Create floating name tag for participants
-      const badge = this.createNameTag(num, color, assignedName);
-      badge.position.copy(spawnPos).add(new THREE.Vector3(0, ballRadius + 0.95, 0));
-      badge.visible = i < 25; // display initially on first 25 marbles
-      this.scene.add(badge);
-      this.badgeSprites.push(badge);
 
       const marble: MarbleParticipant = {
         id: num,
@@ -265,41 +298,37 @@ export class MarbleManager {
         currentSpeed: 0,
         maxSpeed: 0,
         stuckTimer: 0,
-        lastValidPosition: spawnPos.clone()
+        lastValidPosition: spawnPos.clone(),
+        hiddenInMesh: false
       };
 
       this.marbles.push(marble);
 
-      // Set instance color
       this.instancedMesh.setColorAt(i, color);
-
-      // Set initial transform
-      this.dummy.position.copy(spawnPos);
-      this.dummy.scale.set(1, 1, 1);
-      this.dummy.updateMatrix();
-      this.instancedMesh.setMatrixAt(i, this.dummy.matrix);
+      this._quat.identity();
+      this._mat4.compose(spawnPos, this._quat, this._scaleOne);
+      this.instancedMesh.setMatrixAt(i, this._mat4);
     }
 
     if (this.instancedMesh.instanceColor) {
       this.instancedMesh.instanceColor.needsUpdate = true;
     }
     this.instancedMesh.instanceMatrix.needsUpdate = true;
+
+    // Bind initial top marbles to badge pool
+    this.updateBadgeVisibility(this.marbles);
   }
 
   public setCustomNames(names: string[]) {
     for (let i = 0; i < this.marbles.length; i++) {
       if (names[i] && names[i].trim()) {
         this.marbles[i].name = names[i].trim();
-        const sprite = this.badgeSprites[i];
-        if (sprite && sprite.material.map) {
-          const canvas = sprite.material.map.image as HTMLCanvasElement;
-          if (canvas) {
-            this.drawTagCanvas(canvas, this.marbles[i].number, this.marbles[i].threeColor, this.marbles[i].name);
-            sprite.material.map.needsUpdate = true;
-          }
-        }
       }
     }
+    for (const slot of this.badgePool) {
+      slot.assignedMarbleId = -1;
+    }
+    this.updateBadgeVisibility(this.marbles);
   }
 
   /**
@@ -310,67 +339,67 @@ export class MarbleManager {
     raceTime: number,
     checkpoints: CheckpointMarker[],
     isRacing: boolean,
-    isEliminationMode: boolean,
+    _isEliminationMode: boolean,
     lowestTrackY: number
   ) {
     if (!this.instancedMesh || this.marbles.length === 0) return;
+
+    const cpLen = checkpoints.length;
+    const minYBound = lowestTrackY - 12.0;
+    let matrixDirty = false;
 
     for (let i = 0; i < this.marbles.length; i++) {
       const marble = this.marbles[i];
 
       if (marble.isEliminated) {
-        // Hide eliminated marbles beneath the scene
-        this.dummy.position.set(0, -9999, 0);
-        this.dummy.scale.set(0.001, 0.001, 0.001);
-        this.dummy.updateMatrix();
-        this.instancedMesh.setMatrixAt(i, this.dummy.matrix);
-        if (this.badgeSprites[i]) this.badgeSprites[i].visible = false;
+        if (!marble.hiddenInMesh) {
+          this._pos.set(0, -9999, 0);
+          this._quat.identity();
+          this._mat4.compose(this._pos, this._quat, this._scaleZero);
+          this.instancedMesh.setMatrixAt(i, this._mat4);
+          marble.hiddenInMesh = true;
+          matrixDirty = true;
+        }
         continue;
       }
 
-      // Read physics translation & rotation
       const t = marble.body.translation();
       const r = marble.body.rotation();
 
-      this.dummy.position.set(t.x, t.y, t.z);
-      this.dummy.quaternion.set(r.x, r.y, r.z, r.w);
-      this.dummy.scale.set(1, 1, 1);
-      this.dummy.updateMatrix();
-      this.instancedMesh.setMatrixAt(i, this.dummy.matrix);
+      this._pos.set(t.x, t.y, t.z);
+      this._quat.set(r.x, r.y, r.z, r.w);
+      this._mat4.compose(this._pos, this._quat, this._scaleOne);
+      this.instancedMesh.setMatrixAt(i, this._mat4);
+      matrixDirty = true;
 
-      // Velocity & speed
       const vel = marble.body.linvel();
       const speed = Math.sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
       marble.currentSpeed = speed;
       if (speed > marble.maxSpeed) marble.maxSpeed = speed;
 
-      // Update badge position
-      if (this.badgeSprites[i]) {
-        this.badgeSprites[i].position.set(t.x, t.y + marble.radius + 0.95, t.z);
-      }
-
       if (!isRacing || marble.isFinished) continue;
 
-      // Checkpoint progress calculation
-      const marblePos = new THREE.Vector3(t.x, t.y, t.z);
-      this.calculateMarbleProgress(marble, marblePos, checkpoints);
+      this.calculateMarbleProgress(marble, t.x, t.y, t.z, checkpoints, cpLen);
 
-      // Check if marble flew out of the track or fell into the void
       const currentCP = checkpoints[marble.lastCheckpointIdx] || checkpoints[0];
-      const distXZ = currentCP ? Math.hypot(t.x - currentCP.position.x, t.z - currentCP.position.z) : 0;
-      const fellIntoVoid = t.y < lowestTrackY - 12.0;
-      const flewOffTrack = currentCP ? (t.y < currentCP.position.y - 14.0 && distXZ > 20.0) : false;
+      const fellIntoVoid = t.y < minYBound;
+      let flewOffTrack = false;
+      if (!fellIntoVoid && currentCP && t.y < currentCP.position.y - 14.0) {
+        const dx = t.x - currentCP.position.x;
+        const dz = t.z - currentCP.position.z;
+        if (dx * dx + dz * dz > 400.0) {
+          flewOffTrack = true;
+        }
+      }
 
       if (fellIntoVoid || flewOffTrack) {
-        // Marble flew off the track or dropped into the void: eliminate immediately (OUT - no respawn)
         this.eliminateMarble(marble, raceTime);
         continue;
       }
 
-      // Stuck detection: speed < 0.25 m/s while remaining safely on the track
       if (speed < 0.25) {
         marble.stuckTimer += delta;
-        const nextCP = checkpoints[Math.min(checkpoints.length - 1, marble.lastCheckpointIdx + 1)];
+        const nextCP = checkpoints[Math.min(cpLen - 1, marble.lastCheckpointIdx + 1)];
         let fwdX = 0;
         let fwdZ = 1;
         if (currentCP && nextCP) {
@@ -382,21 +411,22 @@ export class MarbleManager {
         }
 
         if (marble.stuckTimer > 4.5) {
-          // If stationary on track for > 4.5s, give a strong forward rolling launch
           marble.stuckTimer = 0;
           marble.body.setLinvel({ x: fwdX * 7.0, y: 1.5, z: fwdZ * 7.0 }, true);
         } else if (marble.stuckTimer > 1.8 && (marble.stuckTimer - delta) <= 1.8) {
-          // Quick unstick hop: launch towards center of the track away from side rails
-          const toCenter = currentCP ? currentCP.position.clone().sub(marblePos) : new THREE.Vector3();
-          toCenter.y = 0;
-          if (toCenter.lengthSq() > 0.01) {
-            toCenter.normalize();
+          if (currentCP) {
+            this._toCenter.set(currentCP.position.x - t.x, 0, currentCP.position.z - t.z);
+            if (this._toCenter.lengthSq() > 0.01) {
+              this._toCenter.normalize();
+            }
+          } else {
+            this._toCenter.set(0, 0, 0);
           }
 
           marble.body.setLinvel({
-            x: toCenter.x * 4.0 + fwdX * 5.0,
+            x: this._toCenter.x * 4.0 + fwdX * 5.0,
             y: 3.5,
-            z: toCenter.z * 4.0 + fwdZ * 5.0
+            z: this._toCenter.z * 4.0 + fwdZ * 5.0
           }, true);
         }
       } else {
@@ -404,28 +434,49 @@ export class MarbleManager {
       }
     }
 
-    this.instancedMesh.instanceMatrix.needsUpdate = true;
+    if (matrixDirty) {
+      this.instancedMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // Update positions only for the <= 18 pooled badge sprites
+    for (let k = 0; k < this.badgePool.length; k++) {
+      const slot = this.badgePool[k];
+      const m = slot.targetMarble;
+      if (!m || m.isEliminated) {
+        slot.sprite.visible = false;
+        continue;
+      }
+      const mt = m.body.translation();
+      slot.sprite.position.set(mt.x, mt.y + m.radius + 0.95, mt.z);
+      slot.sprite.visible = true;
+    }
   }
 
   /**
-   * Projects marble onto track checkpoints to compute accurate distance traveled
+   * Projects marble onto track checkpoints using zero-allocation scalar math
    */
   private calculateMarbleProgress(
     marble: MarbleParticipant,
-    pos: THREE.Vector3,
-    checkpoints: CheckpointMarker[]
+    px: number,
+    py: number,
+    pz: number,
+    checkpoints: CheckpointMarker[],
+    cpLen: number
   ) {
-    if (checkpoints.length === 0) return;
+    if (cpLen === 0) return;
 
-    // Search around last checkpoint index for efficiency
     const searchStart = Math.max(0, marble.lastCheckpointIdx - 3);
-    const searchEnd = Math.min(checkpoints.length - 1, marble.lastCheckpointIdx + 12);
+    const searchEnd = Math.min(cpLen - 1, marble.lastCheckpointIdx + 12);
 
     let closestDistSq = Infinity;
     let closestIdx = marble.lastCheckpointIdx;
 
     for (let j = searchStart; j <= searchEnd; j++) {
-      const dSq = pos.distanceToSquared(checkpoints[j].position);
+      const cp = checkpoints[j].position;
+      const dx = px - cp.x;
+      const dy = py - cp.y;
+      const dz = pz - cp.z;
+      const dSq = dx * dx + dy * dy + dz * dz;
       if (dSq < closestDistSq) {
         closestDistSq = dSq;
         closestIdx = j;
@@ -475,15 +526,47 @@ export class MarbleManager {
   }
 
   /**
-   * Updates visibility of badge sprites so tags never vanish during race
+   * Assigns the <= 18 pooled badge sprites to the Top ranked marbles (+ followed marble)
    */
-  public updateBadgeVisibility(topMarbles: MarbleParticipant[]) {
-    for (let i = 0; i < this.marbles.length; i++) {
-      const marble = this.marbles[i];
-      if (this.badgeSprites[i]) {
-        this.badgeSprites[i].visible = !marble.isEliminated;
+  public updateBadgeVisibility(topMarbles: MarbleParticipant[], followedMarble?: MarbleParticipant | null) {
+    if (this.badgePool.length === 0) return;
+
+    let slotIdx = 0;
+    let followedId = -1;
+
+    if (followedMarble && !followedMarble.isEliminated) {
+      followedId = followedMarble.id;
+      this.assignBadgeSlot(slotIdx++, followedMarble);
+    }
+
+    for (let i = 0; i < topMarbles.length && slotIdx < this.badgePool.length; i++) {
+      const m = topMarbles[i];
+      if (m.isEliminated || m.id === followedId) continue;
+      this.assignBadgeSlot(slotIdx++, m);
+    }
+
+    for (let k = slotIdx; k < this.badgePool.length; k++) {
+      this.badgePool[k].targetMarble = null;
+      this.badgePool[k].sprite.visible = false;
+    }
+  }
+
+  private assignBadgeSlot(slotIdx: number, marble: MarbleParticipant) {
+    const slot = this.badgePool[slotIdx];
+    slot.targetMarble = marble;
+
+    if (slot.assignedMarbleId !== marble.id || slot.assignedName !== marble.name) {
+      slot.assignedMarbleId = marble.id;
+      slot.assignedName = marble.name;
+      if (slot.canvas && slot.texture) {
+        this.drawTagCanvas(slot.canvas, marble.number, marble.threeColor, marble.name);
+        slot.texture.needsUpdate = true;
       }
     }
+
+    const mt = marble.body.translation();
+    slot.sprite.position.set(mt.x, mt.y + marble.radius + 0.95, mt.z);
+    slot.sprite.visible = true;
   }
 
   public clear() {
@@ -492,12 +575,12 @@ export class MarbleManager {
       this.instancedMesh.geometry.dispose();
       (this.instancedMesh.material as THREE.Material).dispose();
     }
-    for (const sprite of this.badgeSprites) {
-      this.scene.remove(sprite);
-      sprite.material.map?.dispose();
-      sprite.material.dispose();
+    for (const slot of this.badgePool) {
+      this.scene.remove(slot.sprite);
+      slot.texture?.dispose();
+      slot.sprite.material.dispose();
     }
-    this.badgeSprites = [];
+    this.badgePool = [];
 
     for (const marble of this.marbles) {
       this.physics.world.removeRigidBody(marble.body);
